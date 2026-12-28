@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no">
+<meta name="robots" content="noindex,nofollow,noarchive,nosnippet,noimageindex">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#101c24">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="夜读">
+<link rel="manifest" href="./reader.webmanifest">
+<link rel="apple-touch-icon" href="./icon.png">
+<link rel="icon" href="./icon.png">
+<title>夜读</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;font:16px/1.5 system-ui,sans-serif;background:#080e13;color:#ecf1ee}
+html,body{margin:0;overflow:hidden;overscroll-behavior:none}
+body{position:fixed;inset:0;background:radial-gradient(100% 100% at 70% 0,#233945,#0e1a22 75%)}
+main{position:absolute;inset:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);display:grid;place-items:center}
+section{width:min(300px,86vw);text-align:center}
+h1{font:normal 32px/1.3 "Songti SC",serif;letter-spacing:.25em;color:#f1d6a4;margin:0 0 18px}
+input,button{font:inherit;border-radius:9px}
+input[type=password],button{display:block;width:100%;height:48px;border:1px solid #68818d}
+input[type=password]{text-align:center;letter-spacing:.12em;background:#0e1922;font-size:18px}
+input:focus{outline:2px solid #e6c792}
+input::placeholder{font-size:15px}
+label{display:flex;gap:7px;align-items:center;height:46px;font-size:14px;color:#c0cfd3}
+input[type=checkbox]{width:18px;height:18px;margin:0;accent-color:#e8c991}
+button{background:#efd4a4;color:#192830;font-weight:600;cursor:pointer;border:0}
+button:disabled{opacity:.58}
+small,#status{display:block;color:#a4bbc5;font-size:13px;margin-top:12px}
+#status{min-height:20px;color:#f1d6a4}
+progress{accent-color:#e6c792;width:100%}
+canvas{display:block;position:absolute;touch-action:none;outline:none;-webkit-touch-callout:none;user-select:none;-webkit-user-select:none}
+[hidden]{display:none!important}
+#turn{display:none;text-align:center;position:absolute;inset:0;background:#101c24;place-content:center;color:#eddbbc;touch-action:none}
+@media(orientation:portrait){body.play #turn{display:grid}}
+body.play{background:black}
+@media(max-height:330px){h1,small{display:none}#status{margin-top:2px}}
+</style>
+</head>
+<body>
+<main>
+<canvas id="game" width="1920" height="1080" tabindex="0" hidden></canvas>
+<section>
+<h1>夜读</h1>
+<form>
+<input id="pin" type="password" inputmode="numeric" autocomplete="current-password" placeholder="输入访问密码" aria-label="访问密码" required>
+<label><input id="remember" type="checkbox" checked>记住本设备</label>
+<button>进入试读</button>
+</form>
+<progress hidden max="100"></progress>
+<div id="status" role="status"></div>
+<button hidden id="retry" onclick="location.reload()">重新加载</button>
+<small>第一卷　·　2026.12.28</small>
+</section>
+<div id="turn">请横过手机阅读<br><small>轻触推进　上滑向前　下滑回退</small></div>
+</main>
+<script>
+'use strict';
+const config = {"salt": "35960dc0c6f14ec2cca6f92669e30c16", "verifier": "T9fA7+KN5Qymgok7RQuEl+We46+cHKH/HDM+SfDPb3s=", "version": "20261228-101650", "parts": [["part-422f967bf95cd63ec4ed.bin", 0, 8388608, 8377875], ["part-3173bd0b349a4a328f3f.bin", 8388608, 8388608, 8322051], ["part-c5488d573eee27eb9b38.bin", 16777216, 8388608, 8290231], ["part-4822ca52ffd9051dc91a.bin", 25165824, 8388608, 8289226], ["part-aa5093f4691002c8de0e.bin", 33554432, 8388608, 7912760], ["part-4f5f19ade5e42cad71f8.bin", 41943040, 8388608, 8296397], ["part-76bfeb652802a678028b.bin", 50331648, 8388608, 8253972], ["part-7c496178e4af46c46cd6.bin", 58720256, 8388608, 7707059], ["part-1257ce900201092c75ce.bin", 67108864, 8388608, 8301755], ["part-acc719109905b3fd57c4.bin", 75497472, 8388608, 8296316], ["part-73659df79a1801546987.bin", 83886080, 8388608, 6277748], ["part-523b1864d0e5a2349725.bin", 92274688, 2906568, 697436]], "size": 95181256, "total": 89022826, "engine": "engine-4114a307e348", "wasm": 9398018};
+const $ = s=>document.querySelector(s);
+const canvas=$('canvas'), form=$('form'), meter=$('progress'), statusText=$('#status');
+const prefix='evening-5635bad0-', access=prefix+'access';
+const storage={
+ get(k){try{return localStorage.getItem(k)}catch{return null}},
+ set(k,v){try{if(v==null)localStorage.removeItem(k);else localStorage.setItem(k,v)}catch{}}
+};
+const saved=storage.get(access)===config.verifier;
+function fit(){
+ const {width:w,height:h}=$('main').getBoundingClientRect();
+ const scale=Math.min(w/1920,h/1080);
+ canvas.style.width=1920*scale+'px';
+ canvas.style.height=1080*scale+'px';
+}
+new ResizeObserver(fit).observe($('main'));
+window.readerLock=()=>{storage.set(access,null);location.reload()};
+window.readerLoad=slot=>storage.get(prefix+slot);
+window.readerSave=(slot,data)=>storage.set(prefix+slot,data);
+let callback,playing=false,ctx;
+function visible(){
+ const pause=document.hidden||matchMedia('(orientation:portrait)').matches;
+ if(callback)callback(pause);
+ if(pause)ctx?.suspend().catch(()=>{});
+ else ctx?.resume().catch(()=>{});
+}
+document.addEventListener('visibilitychange',visible);
+matchMedia('(orientation:portrait)').addEventListener('change',visible);
+window.addEventListener('pagehide',()=>{callback?.(true);ctx?.suspend().catch(()=>{})});
+window.addEventListener('pageshow',visible);
+window.readerReady=fn=>{
+ callback=fn;
+ requestAnimationFrame(()=>{
+  playing=true;
+  $('section').hidden=true;
+  document.body.classList.add('play');
+  canvas.hidden=false;fit();canvas.focus();visible();
+ });
+};
+async function verify(pin){
+ const enc=new TextEncoder();
+ const key=await crypto.subtle.importKey('raw',enc.encode(pin),'PBKDF2',false,['deriveBits']);
+ const hash=await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',iterations:200000,salt:enc.encode(config.salt)},key,256);
+ return btoa(String.fromCharCode(...new Uint8Array(hash)))===config.verifier;
+}
+function fail(e){
+ console.error(e);
+ statusText.textContent='载入失败，请检查网络或更新 Safari 后重试。';
+ meter.hidden=true;$('#retry').hidden=false;
+}
+async function boot(){
+ form.hidden=true;meter.hidden=false;
+ statusText.textContent='正在准备第一卷…';
+ const Audio=window.AudioContext||window.webkitAudioContext;
+ if(Audio){
+  window.AudioContext=class extends Audio{constructor(...args){super(...args);ctx=this}};
+  const wake=()=>{if(!document.hidden&&ctx&&ctx.state!=='running')ctx.resume().catch(()=>{})};
+  for(const event of ['pointerdown','touchend','keydown'])window.addEventListener(event,wake,true);
+ }
+ if(!window.DecompressionStream)throw Error('DecompressionStream required');
+ await new Promise((resolve,reject)=>{
+  const js=document.createElement('script');js.onload=resolve;js.onerror=reject;
+  js.src='./'+config.engine+'.js';document.head.append(js);
+ });
+ if(!Engine.isWebGLAvailable(2))throw Error('WebGL 2 required');
+ let wasm=0,loaded=0;
+ function progress(){
+  meter.value=Math.min(99,Math.round((loaded+wasm)/(config.wasm+config.total)*100));
+  statusText.textContent='正在载入第一卷　'+meter.value+'%';
+ }
+ const engine=new Engine({canvas,canvasResizePolicy:0,executable:config.engine,focusCanvas:false,
+  fileSizes:{[config.engine+'.wasm']:config.wasm},
+  onProgress:(n)=>{wasm=n;progress()},
+  onExit:()=>location.reload()});
+ let cursor=0,pack=new Uint8Array(config.size);
+ async function worker(){
+  while(cursor<config.parts.length){
+   const [file,offset,length,bytes]=config.parts[cursor++];
+   const r=await fetch('./'+file);
+   if(!r.ok)throw Error(r.status+' '+file);
+   const stream=r.body.pipeThrough(new DecompressionStream('gzip')).getReader();
+   let i=offset;
+   for(;;){
+    const {done,value}=await stream.read();
+    if(done)break;
+    pack.set(value,i);i+=value.length;
+    loaded+=value.length*bytes/length;progress();
+   }
+   if(i!==offset+length)throw Error('Truncated data');
+  }
+ }
+ await Promise.all([engine.init(config.engine),worker(),worker(),worker()]);
+ statusText.textContent='正在打开书页…';meter.value=100;
+ engine.copyToFS('game.pck',pack.buffer);pack=null;
+ await engine.start({args:['--main-pack','game.pck']});
+ setTimeout(()=>{if(!playing)fail(Error('Startup timeout'))},25000);
+}
+form.onsubmit=async e=>{
+ e.preventDefault();
+ const submit=$('form button');submit.disabled=true;
+ try{
+  if(!await verify($('#pin').value)){
+   statusText.textContent='密码不正确，请重新输入';$('#pin').select();submit.disabled=false;return;
+  }
+  $('#pin').value='';
+  storage.set(access,$('#remember').checked?config.verifier:null);
+  await boot();
+ }catch(e){fail(e)}
+};
+async function startPage(){
+ // A bookmarked URL can still have yesterday's HTML in Safari's HTTP cache.
+ try{
+  const response=await fetch('./version.json?v='+Date.now(),{cache:'no-store',signal:AbortSignal.timeout(5000)});
+  if(response.ok){
+   const {version}=await response.json();
+   if(version>config.version&&location.search!=='?v='+version){
+    location.replace('./?v='+version);return;
+   }
+  }
+ }catch{}
+ if(saved)await boot();
+}
+if(saved)form.hidden=true;
+startPage().catch(fail);
+</script>
+</body></html>

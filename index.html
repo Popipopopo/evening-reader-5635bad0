@@ -59,7 +59,7 @@ body.play{background:black}
 </main>
 <script>
 'use strict';
-const config = {"salt": "35960dc0c6f14ec2cca6f92669e30c16", "verifier": "T9fA7+KN5Qymgok7RQuEl+We46+cHKH/HDM+SfDPb3s=", "version": "20261228-101650", "parts": [["part-422f967bf95cd63ec4ed.bin", 0, 8388608, 8377875], ["part-3173bd0b349a4a328f3f.bin", 8388608, 8388608, 8322051], ["part-c5488d573eee27eb9b38.bin", 16777216, 8388608, 8290231], ["part-4822ca52ffd9051dc91a.bin", 25165824, 8388608, 8289226], ["part-aa5093f4691002c8de0e.bin", 33554432, 8388608, 7912760], ["part-4f5f19ade5e42cad71f8.bin", 41943040, 8388608, 8296397], ["part-76bfeb652802a678028b.bin", 50331648, 8388608, 8253972], ["part-7c496178e4af46c46cd6.bin", 58720256, 8388608, 7707059], ["part-1257ce900201092c75ce.bin", 67108864, 8388608, 8301755], ["part-acc719109905b3fd57c4.bin", 75497472, 8388608, 8296316], ["part-73659df79a1801546987.bin", 83886080, 8388608, 6277748], ["part-523b1864d0e5a2349725.bin", 92274688, 2906568, 697436]], "size": 95181256, "total": 89022826, "engine": "engine-4114a307e348", "wasm": 9398018};
+const config = {"salt": "35960dc0c6f14ec2cca6f92669e30c16", "verifier": "T9fA7+KN5Qymgok7RQuEl+We46+cHKH/HDM+SfDPb3s=", "version": "20261228-193259", "parts": [["part-b738166d0531c6e56881.bin", 0, 8388608, 8377875], ["part-3173bd0b349a4a328f3f.bin", 8388608, 8388608, 8322051], ["part-c5488d573eee27eb9b38.bin", 16777216, 8388608, 8290231], ["part-4822ca52ffd9051dc91a.bin", 25165824, 8388608, 8289226], ["part-aa5093f4691002c8de0e.bin", 33554432, 8388608, 7912760], ["part-4f5f19ade5e42cad71f8.bin", 41943040, 8388608, 8296397], ["part-76bfeb652802a678028b.bin", 50331648, 8388608, 8253972], ["part-7c496178e4af46c46cd6.bin", 58720256, 8388608, 7707059], ["part-1257ce900201092c75ce.bin", 67108864, 8388608, 8301755], ["part-acc719109905b3fd57c4.bin", 75497472, 8388608, 8296316], ["part-73659df79a1801546987.bin", 83886080, 8388608, 6277748], ["part-665a90650e328f3d09f4.bin", 92274688, 2906840, 697715]], "size": 95181528, "total": 89023105, "engine": "engine-4114a307e348", "wasm": 9398018};
 const $ = s=>document.querySelector(s);
 const canvas=$('canvas'), form=$('form'), meter=$('progress'), statusText=$('#status');
 const prefix='evening-5635bad0-', access=prefix+'access';
@@ -134,9 +134,9 @@ async function boot(){
   onProgress:(n)=>{wasm=n;progress()},
   onExit:()=>location.reload()});
  let cursor=0,pack=new Uint8Array(config.size);
- async function worker(){
-  while(cursor<config.parts.length){
-   const [file,offset,length,bytes]=config.parts[cursor++];
+ async function download([file,offset,length,bytes],retry=0){
+  let received=0;
+  try{
    const r=await fetch('./'+file);
    if(!r.ok)throw Error(r.status+' '+file);
    const stream=r.body.pipeThrough(new DecompressionStream('gzip')).getReader();
@@ -145,10 +145,18 @@ async function boot(){
     const {done,value}=await stream.read();
     if(done)break;
     pack.set(value,i);i+=value.length;
-    loaded+=value.length*bytes/length;progress();
+    received+=value.length;loaded+=value.length*bytes/length;progress();
    }
    if(i!==offset+length)throw Error('Truncated data');
+  }catch(error){
+   if(retry>=2)throw error;
+   loaded-=received*bytes/length;
+   await new Promise(resolve=>setTimeout(resolve,1200*(1+retry)));
+   await download([file,offset,length,bytes],retry+1);
   }
+ }
+ async function worker(){
+  while(cursor<config.parts.length)await download(config.parts[cursor++]);
  }
  await Promise.all([engine.init(config.engine),worker(),worker(),worker()]);
  statusText.textContent='正在打开书页…';meter.value=100;

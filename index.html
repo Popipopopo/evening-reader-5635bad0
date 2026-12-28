@@ -39,7 +39,7 @@ canvas{display:block;position:absolute;touch-action:none;outline:none;-webkit-to
 @media(orientation:portrait){body.play #turn{display:grid}}
 body.play{background:black}
 @media(max-height:330px){h1,small{display:none}#status{margin-top:2px}}
-#update{position:absolute;z-index:3;background:#14252e;padding:22px;border-radius:12px}
+#update{position:absolute;z-index:3;top:4px;left:50%;transform:translateX(-50%);width:auto;padding:0 16px;height:42px;font-size:14px}
 aside{position:absolute;bottom:12%;z-index:2;color:#efd4a4;background:#14252e;padding:8px 14px;font-size:14px;pointer-events:none}
 </style>
 </head>
@@ -59,13 +59,12 @@ aside{position:absolute;bottom:12%;z-index:2;color:#efd4a4;background:#14252e;pa
 <small id="date">第一卷</small>
 </section>
 <div id="turn">请横过手机阅读<br><small>轻触推进　上滑向前　下滑回退</small></div>
-<aside id="cacheWarning" hidden>本机无法缓存全部资源，下次可能需要重新下载。</aside>
-<aside id="warning" hidden>暂时无法检查更新，当前为已打开的版本。</aside>
-<section id="update" hidden><h1>夜读</h1><p>已有新版本，请更新后继续阅读。</p><button onclick="location.reload()">载入新版</button></section>
+<aside id="warning" role="status" hidden></aside>
+<button id="update" hidden>新版已就绪 · 点击载入</button>
 </main>
 <script>
 'use strict';
-const shell = '8e3df735012ea1c3e9dbb356da276ef4806ccd2f4927964df07f89a838100775';
+const shell = 'ee39ec34766f54a6a1bdaa0509af06a639c59a1c9f16a5d4a57478f883d32f8a';
 const $ = selector => document.querySelector(selector);
 const canvas = $('#game'), form = $('form'), meter = $('progress'), statusText = $('#status');
 const prefix = 'evening-5635bad0-', access = prefix+'access';
@@ -77,7 +76,7 @@ window.readerLock = () => { storage.set(access,null); location.reload(); };
 window.readerLoad = slot => storage.get(prefix+slot);
 window.readerSave = (slot,data) => storage.set(prefix+slot,data);
 
-let config, callback, playing=false, ctx, checking=false, updating=false;
+let config, callback, playing=false, ctx, checking=false, cleaned=false, warned=false;
 const portrait = matchMedia('(orientation:portrait)');
 function fit() {
   const {width:w,height:h} = $('main').getBoundingClientRect();
@@ -87,23 +86,23 @@ function fit() {
 }
 new ResizeObserver(fit).observe($('main'));
 function visible() {
-  const pause = document.hidden || portrait.matches || checking || updating;
+  const pause = document.hidden || portrait.matches;
   if (callback) callback(pause);
   if (pause) ctx?.suspend().catch(()=>{});
   else ctx?.resume().catch(()=>{});
 }
 portrait.addEventListener('change',visible);
 document.addEventListener('visibilitychange',()=>{
-  if (document.hidden) visible();
-  else if (playing) checkUpdate(true);
+  visible();
+  if (!document.hidden) checkUpdate();
 });
 window.addEventListener('pagehide',()=>{ callback?.(true); ctx?.suspend().catch(()=>{}); });
-window.addEventListener('pageshow',event=>{ if (playing && event.persisted) checkUpdate(true); });
+window.addEventListener('pageshow',event=>{ if (playing && event.persisted) { visible(); checkUpdate(); } });
 
-// Only this tiny pointer is mutable. Never silently start from a cached manifest.
+// Reject CDN rollback on the network. A complete local copy can still be opened offline.
 async function latest() {
   const r = await fetch('./version.json?v='+Date.now()+'-'+Math.random(), {
-    cache:'no-store', signal:AbortSignal.timeout(15000)
+    cache:'no-store', signal:signal(15000)
   });
   if (!r.ok) throw Error('Version HTTP '+r.status);
   const release = await r.json();
@@ -116,26 +115,121 @@ async function latest() {
 }
 
 function refresh(release) {
-  if (location.search==='?v='+release.version) throw Error('Release not ready');
-  location.replace('./?v='+release.version);
+  if (location.search==='?fresh='+release.version) throw Error('Release not ready');
+  location.replace('./?fresh='+release.version);
 }
 
-async function checkUpdate(resuming=false) {
-  if (!playing || document.hidden || checking || updating) return;
-  if (resuming) { checking=true; visible(); }
+const offlineName=prefix+'offline-v1';
+const installedURL=new URL('./__installed__',location.href).href;
+let offline, installed, cacheFailed=false, noticeTimer, retryPending=false;
+let network=new AbortController();
+function notice(message) {
+  const el=$('#warning');
+  clearTimeout(noticeTimer);
+  el.textContent=message;
+  el.hidden=false;
+  noticeTimer=setTimeout(()=>{ el.hidden=true; },4200);
+}
+function signal(ms) {
+  return AbortSignal.any ? AbortSignal.any([network.signal,AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
+}
+window.addEventListener('offline',()=>{
+  network.abort();
+  network=new AbortController();
+  if (playing) notice('已离线 · 可继续阅读');
+});
+// Mobile browsers can announce connectivity before the route is usable.
+let reconnectTimer;
+window.addEventListener('online',()=>{
+  clearTimeout(reconnectTimer);
+  reconnectTimer=setTimeout(()=>{
+    if (checking) retryPending=true;
+    else checkUpdate();
+  },1200);
+});
+async function pinned() {
+  const page=await offline?.match(installedURL);
+  return page && JSON.parse(page.headers.get('X-Reader-Release'));
+}
+async function control() {
+  if (navigator.serviceWorker.controller?.scriptURL===new URL('./sw.js',location.href).href) return;
+  await navigator.serviceWorker.register('./sw.js',{scope:'./',updateViaCache:'none'});
+  await navigator.serviceWorker.ready;
+  if (!navigator.serviceWorker.controller) {
+    await new Promise(resolve=>navigator.serviceWorker.addEventListener('controllerchange',resolve,{once:true}));
+  }
+}
+async function pageBytes(release) {
+  const local=await offline.match(installedURL);
+  if (local && JSON.parse(local.headers.get('X-Reader-Release')).page===release.page) {
+    const data=await local.arrayBuffer();
+    if (await valid(data,{sha:release.page,size:data.byteLength})) return data;
+  }
+  const r=await fetch('./index.html?v='+release.version,{cache:'no-store',signal:signal(20000)});
+  const data=await r.arrayBuffer();
+  if (!r.ok || !await valid(data,{sha:release.page,size:data.byteLength})) throw Error('Page mismatch');
+  return data;
+}
+function exclusive(action) {
+  return navigator.locks ? navigator.locks.request(offlineName,action) : action();
+}
+// Only this response selects the active release. Its HTML and metadata change together.
+async function install(release,data,items) {
+  if (!cache || cacheFailed || !data) throw Error('Incomplete cache');
+  const keys=new Set((await cache.keys()).map(k=>k.url));
+  if (items.some(i=>!keys.has(assetURL(i)))) throw Error('Missing resource');
+  const previous=await pinned();
+  if (previous && previous.version>=release.version) return;
+  await offline.put(installedURL,new Response(data,{headers:{
+    'Content-Type':'text/html; charset=utf-8','X-Reader-Release':JSON.stringify(release)
+  }}));
+}
+async function prepare(current) {
+  if ((await pinned())?.version>=current.version) return;
+  notice('正在后台更新 · 可继续阅读');
+  const manifest=JSON.parse(new TextDecoder().decode(await resource(current.manifest)));
+  const items=[...manifest.parts,...Object.values(manifest.engine)];
+  // Reuse files verified when this session started. Verify every new part before writing it.
+  const keys=new Set((await cache.keys()).map(k=>k.url));
+  for (const item of items) {
+    if (!used.has(assetURL(item)) || !keys.has(assetURL(item))) await resource(item);
+  }
+  const page=await pageBytes(current);
+  if ((await latest()).version!==current.version) throw Error('Version changed during download');
+  await install(current,page,[current.manifest,...items]);
+}
+function offer(current,fresh) {
+  const button=$('#update');
+  $('#warning').hidden=true;
+  button.textContent=fresh ? '有新版本 · 联网重新进入' : '新版已就绪 · 点击载入';
+  button.onclick=()=>{
+    callback?.(true);
+    if (fresh) refresh(current);
+    else location.reload();
+  };
+  button.hidden=false;
+}
+async function checkUpdate() {
+  if (!playing || document.hidden || checking || !navigator.onLine) return;
+  checking=true;
+  let newer=false;
   try {
-    const current = await latest();
-    $('#warning').hidden=true;
-    if (current.version!==config.version) {
-      updating=true;
-      $('#update').hidden=false;
-      visible();
+    const current=await latest();
+    warned=false;
+    if (current.version<=config.version) {
+      if (installed && !cleaned) await exclusive(prune);
+      return;
     }
+    newer=true;
+    if (current.verifier!==config.verifier || !installed || cacheFailed) return offer(current,true);
+    await exclusive(()=>prepare(current));
+    offer(current,false);
   } catch {
-    // Never replace a running session with an unverified download.
-    $('#warning').hidden=false;
+    if (newer) notice('更新未完成 · 继续阅读当前版本，稍后自动重试');
+    else if (!warned) { warned=true; notice('暂时无法检查更新 · 可继续阅读'); }
   } finally {
-    if (resuming) { checking=false; visible(); }
+    checking=false;
+    if (retryPending) { retryPending=false; checkUpdate(); }
   }
 }
 
@@ -149,7 +243,7 @@ async function verify(pin) {
 function fail(e) {
   console.error(e);
   form.hidden=true;
-  statusText.textContent='未能确认或载入最新版本，请检查网络后重试。';
+  statusText.textContent='本机版本不完整或启动失败，请联网后重新加载。';
   meter.hidden=true;
   $('#retry').hidden=false;
 }
@@ -158,6 +252,7 @@ const cacheName=prefix+'assets-v1';
 let cache, loaded=0, total=0;
 const used=new Set();
 function progress(bytes) {
+  if (playing) return;
   loaded+=bytes;
   if (!total) return;
   meter.value=Math.min(99,Math.round(loaded/total*100));
@@ -171,9 +266,10 @@ async function valid(data,item) {
 
 // Verify both cache hits and new downloads. Keep complete blocks across retries.
 // Each immutable file is keyed by its own digest, never the release number.
+function assetURL(item) { return new URL('./'+item.file,location.href).href; }
 async function resource(item) {
-  const url=new URL('./'+item.file,location.href).href;
-  used.add(url);
+  const url=assetURL(item);
+  if (!playing) used.add(url);
   if (cache) {
     try {
       const hit=await cache.match(url);
@@ -187,7 +283,7 @@ async function resource(item) {
   for (let attempt=0; attempt<3; attempt++) {
     let received=0;
     try {
-      const r=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(180000)});
+      const r=await fetch(url,{cache:'no-store',signal:signal(180000)});
       if (!r.ok) throw Error('Resource HTTP '+r.status);
       const reader=r.body.getReader(), data=new Uint8Array(item.size);
       for (;;) {
@@ -200,19 +296,20 @@ async function resource(item) {
       if (received!==item.size || !await valid(data,item)) throw Error('Invalid '+item.file);
       if (cache) {
         try { await cache.put(url,new Response(data)); }
-        catch { $('#cacheWarning').hidden=false; }
+        catch { cacheFailed=true; }
       }
       return data.buffer;
     } catch (err) {
       progress(-received);
-      if (attempt===2) throw err;
+      if (attempt===2 || !navigator.onLine || err.name==="AbortError") throw err;
       await new Promise(resolve=>setTimeout(resolve,1000*(attempt+1)));
     }
   }
 }
 
 async function prune() {
-  if (!cache) return;
+  if (!cache || (await pinned())?.version!==config.version) return;
+  cleaned=true;
   try {
     for (const key of await cache.keys()) if (!used.has(key.url)) await cache.delete(key);
   } catch { /* cleanup must never block reading */ }
@@ -271,26 +368,35 @@ async function boot() {
   const Audio=window.AudioContext||window.webkitAudioContext;
   if (Audio) {
     window.AudioContext=class extends Audio { constructor(...args){ super(...args); ctx=this; } };
-    const wake=()=>{ if (!checking && !updating && !document.hidden && ctx && ctx.state!=='running') ctx.resume().catch(()=>{}); };
+    const wake=()=>{ if (!document.hidden && ctx && ctx.state!=='running') ctx.resume().catch(()=>{}); };
     for (const event of ['pointerdown','touchend','keydown']) window.addEventListener(event,wake,true);
   }
   try { cache=await caches.open(cacheName); }
-  catch { $('#cacheWarning').hidden=false; }
+  catch { cacheFailed=true; }
 
-  const manifest=JSON.parse(new TextDecoder().decode(await resource(config.manifest)));
-  total=[config.manifest,...manifest.parts,...Object.values(manifest.engine)].reduce((sum,x)=>sum+x.size,0);
-  let engine,pack;
+  const setup=installed || !offline || !cache ? null : Promise.all([
+    Promise.race([control(),new Promise((_,reject)=>setTimeout(reject,15000))]),
+    pageBytes(config)
+  ]).then(([,data])=>data).catch(()=>null);
+  let engine,pack,manifest;
   try {
+    manifest=JSON.parse(new TextDecoder().decode(await resource(config.manifest)));
+    total=[config.manifest,...manifest.parts,...Object.values(manifest.engine)].reduce((sum,x)=>sum+x.size,0);
     [engine,pack]=await Promise.all([initEngine(manifest.engine),assemble(manifest)]);
   } catch (error) {
     const current=await latest();
     if (current.version!==config.version) return refresh(current);
     throw error;
   }
-  // An update may have happened while a large cold download was in progress.
-  statusText.textContent='正在确认最新版本…';
-  const current=await latest();
-  if (current.version!==config.version) return refresh(current);
+  // First launch: finish saving the shell before declaring this device ready.
+  if (setup) {
+    const data=await setup;
+    try {
+      await exclusive(()=>install(config,data,[config.manifest,...manifest.parts,...Object.values(manifest.engine)]));
+      installed=true;
+    } catch { cacheFailed=true; }
+  }
+  if (location.search) history.replaceState(null,'','./');
   meter.value=100;
   statusText.textContent='正在打开书页…';
   engine.copyToFS('game.pck',pack.buffer);
@@ -307,8 +413,9 @@ window.readerReady=fn=>{
     document.body.classList.add('play');
     canvas.hidden=false;
     fit(); canvas.focus(); visible();
-    setTimeout(()=>{ $('#cacheWarning').hidden=true; },5000);
-    prune();
+    if (!installed || cacheFailed) notice('未能保存完整离线版本，请联网重试并检查剩余空间');
+    else notice(navigator.onLine ? '已可离线阅读' : '离线阅读 · 联网后自动检查更新');
+    checkUpdate();
     setInterval(()=>checkUpdate(),60000);
   });
 };
@@ -331,8 +438,21 @@ form.onsubmit=async e=>{
 };
 
 async function startPage() {
-  statusText.textContent='正在检查最新版本…';
-  config=await latest();
+  statusText.textContent='正在打开试读版…';
+  let local;
+  try {
+    offline=await caches.open(offlineName);
+    local=await pinned();
+  } catch { /* online-only fallback */ }
+  if (local && !new URLSearchParams(location.search).has('fresh')) config=local;
+  else {
+    try { config=await latest(); }
+    catch (error) { if (!local) throw error; config=local; }
+  }
+  installed=local?.version===config.version;
+  if (installed && !navigator.serviceWorker?.controller) {
+    try { await control(); } catch { installed=false; }
+  }
   if (config.shell!==shell) return refresh(config);
   $('#date').textContent='第一卷　·　'+config.date.slice(0,10).replaceAll('-','.');
   statusText.textContent='';

@@ -7,6 +7,7 @@
 <meta name="referrer" content="no-referrer">
 <meta name="theme-color" content="#101c24">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="夜读">
 <link rel="manifest" href="./reader.webmanifest">
 <link rel="apple-touch-icon" href="./icon.png">
@@ -38,14 +39,16 @@ canvas{display:block;position:absolute;touch-action:none;outline:none;-webkit-to
 @media(orientation:portrait){body.play #turn{display:grid}}
 body.play{background:black}
 @media(max-height:330px){h1,small{display:none}#status{margin-top:2px}}
+#update{position:absolute;z-index:3;background:#14252e;padding:22px;border-radius:12px}
+aside{position:absolute;bottom:12%;z-index:2;color:#efd4a4;background:#14252e;padding:8px 14px;font-size:14px;pointer-events:none}
 </style>
 </head>
 <body>
 <main>
 <canvas id="game" width="1920" height="1080" tabindex="0" hidden></canvas>
-<section>
+<section id="entry">
 <h1>夜读</h1>
-<form>
+<form hidden>
 <input id="pin" type="password" inputmode="numeric" autocomplete="current-password" placeholder="输入访问密码" aria-label="访问密码" required>
 <label><input id="remember" type="checkbox" checked>记住本设备</label>
 <button>进入试读</button>
@@ -53,143 +56,290 @@ body.play{background:black}
 <progress hidden max="100"></progress>
 <div id="status" role="status"></div>
 <button hidden id="retry" onclick="location.reload()">重新加载</button>
-<small>第一卷　·　2026.12.28</small>
+<small id="date">第一卷</small>
 </section>
 <div id="turn">请横过手机阅读<br><small>轻触推进　上滑向前　下滑回退</small></div>
+<aside id="cacheWarning" hidden>本机无法缓存全部资源，下次可能需要重新下载。</aside>
+<aside id="warning" hidden>暂时无法检查更新，当前为已打开的版本。</aside>
+<section id="update" hidden><h1>夜读</h1><p>已有新版本，请更新后继续阅读。</p><button onclick="location.reload()">载入新版</button></section>
 </main>
 <script>
 'use strict';
-const config = {"salt": "35960dc0c6f14ec2cca6f92669e30c16", "verifier": "T9fA7+KN5Qymgok7RQuEl+We46+cHKH/HDM+SfDPb3s=", "version": "20261228-193259", "parts": [["part-b738166d0531c6e56881.bin", 0, 8388608, 8377875], ["part-3173bd0b349a4a328f3f.bin", 8388608, 8388608, 8322051], ["part-c5488d573eee27eb9b38.bin", 16777216, 8388608, 8290231], ["part-4822ca52ffd9051dc91a.bin", 25165824, 8388608, 8289226], ["part-aa5093f4691002c8de0e.bin", 33554432, 8388608, 7912760], ["part-4f5f19ade5e42cad71f8.bin", 41943040, 8388608, 8296397], ["part-76bfeb652802a678028b.bin", 50331648, 8388608, 8253972], ["part-7c496178e4af46c46cd6.bin", 58720256, 8388608, 7707059], ["part-1257ce900201092c75ce.bin", 67108864, 8388608, 8301755], ["part-acc719109905b3fd57c4.bin", 75497472, 8388608, 8296316], ["part-73659df79a1801546987.bin", 83886080, 8388608, 6277748], ["part-665a90650e328f3d09f4.bin", 92274688, 2906840, 697715]], "size": 95181528, "total": 89023105, "engine": "engine-4114a307e348", "wasm": 9398018};
-const $ = s=>document.querySelector(s);
-const canvas=$('canvas'), form=$('form'), meter=$('progress'), statusText=$('#status');
-const prefix='evening-5635bad0-', access=prefix+'access';
-const storage={
- get(k){try{return localStorage.getItem(k)}catch{return null}},
- set(k,v){try{if(v==null)localStorage.removeItem(k);else localStorage.setItem(k,v)}catch{}}
+const shell = '8e3df735012ea1c3e9dbb356da276ef4806ccd2f4927964df07f89a838100775';
+const $ = selector => document.querySelector(selector);
+const canvas = $('#game'), form = $('form'), meter = $('progress'), statusText = $('#status');
+const prefix = 'evening-5635bad0-', access = prefix+'access';
+const storage = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k,v) { try { if (v==null) localStorage.removeItem(k); else localStorage.setItem(k,v); } catch {} }
 };
-const saved=storage.get(access)===config.verifier;
-function fit(){
- const {width:w,height:h}=$('main').getBoundingClientRect();
- const scale=Math.min(w/1920,h/1080);
- canvas.style.width=1920*scale+'px';
- canvas.style.height=1080*scale+'px';
+window.readerLock = () => { storage.set(access,null); location.reload(); };
+window.readerLoad = slot => storage.get(prefix+slot);
+window.readerSave = (slot,data) => storage.set(prefix+slot,data);
+
+let config, callback, playing=false, ctx, checking=false, updating=false;
+const portrait = matchMedia('(orientation:portrait)');
+function fit() {
+  const {width:w,height:h} = $('main').getBoundingClientRect();
+  const scale = Math.min(w/1920,h/1080);
+  canvas.style.width = 1920*scale+'px';
+  canvas.style.height = 1080*scale+'px';
 }
 new ResizeObserver(fit).observe($('main'));
-window.readerLock=()=>{storage.set(access,null);location.reload()};
-window.readerLoad=slot=>storage.get(prefix+slot);
-window.readerSave=(slot,data)=>storage.set(prefix+slot,data);
-let callback,playing=false,ctx;
-function visible(){
- const pause=document.hidden||matchMedia('(orientation:portrait)').matches;
- if(callback)callback(pause);
- if(pause)ctx?.suspend().catch(()=>{});
- else ctx?.resume().catch(()=>{});
+function visible() {
+  const pause = document.hidden || portrait.matches || checking || updating;
+  if (callback) callback(pause);
+  if (pause) ctx?.suspend().catch(()=>{});
+  else ctx?.resume().catch(()=>{});
 }
-document.addEventListener('visibilitychange',visible);
-matchMedia('(orientation:portrait)').addEventListener('change',visible);
-window.addEventListener('pagehide',()=>{callback?.(true);ctx?.suspend().catch(()=>{})});
-window.addEventListener('pageshow',visible);
-window.readerReady=fn=>{
- callback=fn;
- requestAnimationFrame(()=>{
-  playing=true;
-  $('section').hidden=true;
-  document.body.classList.add('play');
-  canvas.hidden=false;fit();canvas.focus();visible();
- });
-};
-async function verify(pin){
- const enc=new TextEncoder();
- const key=await crypto.subtle.importKey('raw',enc.encode(pin),'PBKDF2',false,['deriveBits']);
- const hash=await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',iterations:200000,salt:enc.encode(config.salt)},key,256);
- return btoa(String.fromCharCode(...new Uint8Array(hash)))===config.verifier;
+portrait.addEventListener('change',visible);
+document.addEventListener('visibilitychange',()=>{
+  if (document.hidden) visible();
+  else if (playing) checkUpdate(true);
+});
+window.addEventListener('pagehide',()=>{ callback?.(true); ctx?.suspend().catch(()=>{}); });
+window.addEventListener('pageshow',event=>{ if (playing && event.persisted) checkUpdate(true); });
+
+// Only this tiny pointer is mutable. Never silently start from a cached manifest.
+async function latest() {
+  const r = await fetch('./version.json?v='+Date.now()+'-'+Math.random(), {
+    cache:'no-store', signal:AbortSignal.timeout(15000)
+  });
+  if (!r.ok) throw Error('Version HTTP '+r.status);
+  const release = await r.json();
+  if (!release.manifest?.sha || !release.shell || !release.verifier ||
+      !/^\d{8}-\d{6}-\d{6}$/.test(release.version)) throw Error('Invalid release');
+  const previous = storage.get(prefix+'version');
+  if (previous && previous>release.version) throw Error('Stale release');
+  storage.set(prefix+'version',release.version);
+  return release;
 }
-function fail(e){
- console.error(e);
- statusText.textContent='载入失败，请检查网络或更新 Safari 后重试。';
- meter.hidden=true;$('#retry').hidden=false;
+
+function refresh(release) {
+  if (location.search==='?v='+release.version) throw Error('Release not ready');
+  location.replace('./?v='+release.version);
 }
-async function boot(){
- form.hidden=true;meter.hidden=false;
- statusText.textContent='正在准备第一卷…';
- const Audio=window.AudioContext||window.webkitAudioContext;
- if(Audio){
-  window.AudioContext=class extends Audio{constructor(...args){super(...args);ctx=this}};
-  const wake=()=>{if(!document.hidden&&ctx&&ctx.state!=='running')ctx.resume().catch(()=>{})};
-  for(const event of ['pointerdown','touchend','keydown'])window.addEventListener(event,wake,true);
- }
- if(!window.DecompressionStream)throw Error('DecompressionStream required');
- await new Promise((resolve,reject)=>{
-  const js=document.createElement('script');js.onload=resolve;js.onerror=reject;
-  js.src='./'+config.engine+'.js';document.head.append(js);
- });
- if(!Engine.isWebGLAvailable(2))throw Error('WebGL 2 required');
- let wasm=0,loaded=0;
- function progress(){
-  meter.value=Math.min(99,Math.round((loaded+wasm)/(config.wasm+config.total)*100));
+
+async function checkUpdate(resuming=false) {
+  if (!playing || document.hidden || checking || updating) return;
+  if (resuming) { checking=true; visible(); }
+  try {
+    const current = await latest();
+    $('#warning').hidden=true;
+    if (current.version!==config.version) {
+      updating=true;
+      $('#update').hidden=false;
+      visible();
+    }
+  } catch {
+    // Never replace a running session with an unverified download.
+    $('#warning').hidden=false;
+  } finally {
+    if (resuming) { checking=false; visible(); }
+  }
+}
+
+async function verify(pin) {
+  const enc=new TextEncoder();
+  const key=await crypto.subtle.importKey('raw',enc.encode(pin),'PBKDF2',false,['deriveBits']);
+  const hash=await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',iterations:200000,salt:enc.encode(config.salt)},key,256);
+  return btoa(String.fromCharCode(...new Uint8Array(hash)))===config.verifier;
+}
+
+function fail(e) {
+  console.error(e);
+  form.hidden=true;
+  statusText.textContent='未能确认或载入最新版本，请检查网络后重试。';
+  meter.hidden=true;
+  $('#retry').hidden=false;
+}
+
+const cacheName=prefix+'assets-v1';
+let cache, loaded=0, total=0;
+const used=new Set();
+function progress(bytes) {
+  loaded+=bytes;
+  if (!total) return;
+  meter.value=Math.min(99,Math.round(loaded/total*100));
   statusText.textContent='正在载入第一卷　'+meter.value+'%';
- }
- const engine=new Engine({canvas,canvasResizePolicy:0,executable:config.engine,focusCanvas:false,
-  fileSizes:{[config.engine+'.wasm']:config.wasm},
-  onProgress:(n)=>{wasm=n;progress()},
-  onExit:()=>location.reload()});
- let cursor=0,pack=new Uint8Array(config.size);
- async function download([file,offset,length,bytes],retry=0){
-  let received=0;
-  try{
-   const r=await fetch('./'+file);
-   if(!r.ok)throw Error(r.status+' '+file);
-   const stream=r.body.pipeThrough(new DecompressionStream('gzip')).getReader();
-   let i=offset;
-   for(;;){
-    const {done,value}=await stream.read();
-    if(done)break;
-    pack.set(value,i);i+=value.length;
-    received+=value.length;loaded+=value.length*bytes/length;progress();
-   }
-   if(i!==offset+length)throw Error('Truncated data');
-  }catch(error){
-   if(retry>=2)throw error;
-   loaded-=received*bytes/length;
-   await new Promise(resolve=>setTimeout(resolve,1200*(1+retry)));
-   await download([file,offset,length,bytes],retry+1);
-  }
- }
- async function worker(){
-  while(cursor<config.parts.length)await download(config.parts[cursor++]);
- }
- await Promise.all([engine.init(config.engine),worker(),worker(),worker()]);
- statusText.textContent='正在打开书页…';meter.value=100;
- engine.copyToFS('game.pck',pack.buffer);pack=null;
- await engine.start({args:['--main-pack','game.pck']});
- setTimeout(()=>{if(!playing)fail(Error('Startup timeout'))},25000);
 }
-form.onsubmit=async e=>{
- e.preventDefault();
- const submit=$('form button');submit.disabled=true;
- try{
-  if(!await verify($('#pin').value)){
-   statusText.textContent='密码不正确，请重新输入';$('#pin').select();submit.disabled=false;return;
+async function valid(data,item) {
+  if (data.byteLength!==item.size) return false;
+  const hash=await crypto.subtle.digest('SHA-256',data);
+  return Array.from(new Uint8Array(hash),x=>x.toString(16).padStart(2,'0')).join('')===item.sha;
+}
+
+// Verify both cache hits and new downloads. Keep complete blocks across retries.
+// Each immutable file is keyed by its own digest, never the release number.
+async function resource(item) {
+  const url=new URL('./'+item.file,location.href).href;
+  used.add(url);
+  if (cache) {
+    try {
+      const hit=await cache.match(url);
+      if (hit) {
+        const data=await hit.arrayBuffer();
+        if (await valid(data,item)) { progress(item.size); return data; }
+        await cache.delete(url);
+      }
+    } catch { /* a failed read can be repaired from the network */ }
   }
-  $('#pin').value='';
-  storage.set(access,$('#remember').checked?config.verifier:null);
-  await boot();
- }catch(e){fail(e)}
+  for (let attempt=0; attempt<3; attempt++) {
+    let received=0;
+    try {
+      const r=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(180000)});
+      if (!r.ok) throw Error('Resource HTTP '+r.status);
+      const reader=r.body.getReader(), data=new Uint8Array(item.size);
+      for (;;) {
+        const {value,done}=await reader.read();
+        if (done) break;
+        data.set(value,received);
+        received+=value.length;
+        progress(value.length);
+      }
+      if (received!==item.size || !await valid(data,item)) throw Error('Invalid '+item.file);
+      if (cache) {
+        try { await cache.put(url,new Response(data)); }
+        catch { $('#cacheWarning').hidden=false; }
+      }
+      return data.buffer;
+    } catch (err) {
+      progress(-received);
+      if (attempt===2) throw err;
+      await new Promise(resolve=>setTimeout(resolve,1000*(attempt+1)));
+    }
+  }
+}
+
+async function prune() {
+  if (!cache) return;
+  try {
+    for (const key of await cache.keys()) if (!used.has(key.url)) await cache.delete(key);
+  } catch { /* cleanup must never block reading */ }
+}
+
+function inflate(bytes) {
+  return new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+}
+async function scriptURL(item) {
+  return URL.createObjectURL(new Blob([await resource(item)],{type:'text/javascript'}));
+}
+async function initEngine(files) {
+  const [src,main,position]=await Promise.all([files.js,files.main,files.position].map(scriptURL));
+  window.readerAudio={main,position};
+  window.readerWasm=async()=>new Response(inflate(await resource(files.wasm)),{
+    headers:{'Content-Type':'application/wasm'}
+  });
+  await new Promise((resolve,reject)=>{
+    const script=document.createElement('script');
+    script.onload=resolve;
+    script.onerror=reject;
+    script.src=src;
+    document.head.append(script);
+  });
+  URL.revokeObjectURL(src);
+  if (!Engine.isWebGLAvailable(2)) throw Error('WebGL 2 required');
+  const engine=new Engine({canvas,canvasResizePolicy:0,executable:'game',focusCanvas:false,
+    onExit:()=>location.reload()});
+  await engine.init('game');
+  return engine;
+}
+
+async function assemble(manifest) {
+  const pack=new Uint8Array(manifest.size);
+  let cursor=0;
+  async function worker() {
+    while (cursor<manifest.parts.length) {
+      const part=manifest.parts[cursor++];
+      const data=new Uint8Array(await new Response(inflate(await resource(part))).arrayBuffer());
+      let pos=0;
+      for (const [start,size] of part.spans) {
+        pack.set(data.subarray(pos,pos+size),start);
+        pos+=size;
+      }
+      if (pos!==data.length) throw Error('Invalid PCK span');
+    }
+  }
+  await Promise.all([worker(),worker(),worker()]);
+  return pack;
+}
+
+async function boot() {
+  form.hidden=true;
+  meter.hidden=false;
+  statusText.textContent='正在检查本机缓存…';
+  const Audio=window.AudioContext||window.webkitAudioContext;
+  if (Audio) {
+    window.AudioContext=class extends Audio { constructor(...args){ super(...args); ctx=this; } };
+    const wake=()=>{ if (!checking && !updating && !document.hidden && ctx && ctx.state!=='running') ctx.resume().catch(()=>{}); };
+    for (const event of ['pointerdown','touchend','keydown']) window.addEventListener(event,wake,true);
+  }
+  try { cache=await caches.open(cacheName); }
+  catch { $('#cacheWarning').hidden=false; }
+
+  const manifest=JSON.parse(new TextDecoder().decode(await resource(config.manifest)));
+  total=[config.manifest,...manifest.parts,...Object.values(manifest.engine)].reduce((sum,x)=>sum+x.size,0);
+  let engine,pack;
+  try {
+    [engine,pack]=await Promise.all([initEngine(manifest.engine),assemble(manifest)]);
+  } catch (error) {
+    const current=await latest();
+    if (current.version!==config.version) return refresh(current);
+    throw error;
+  }
+  // An update may have happened while a large cold download was in progress.
+  statusText.textContent='正在确认最新版本…';
+  const current=await latest();
+  if (current.version!==config.version) return refresh(current);
+  meter.value=100;
+  statusText.textContent='正在打开书页…';
+  engine.copyToFS('game.pck',pack.buffer);
+  pack=null;
+  await engine.start({args:['--main-pack','game.pck']});
+  setTimeout(()=>{ if (!playing) fail(Error('Startup timeout')); },25000);
+}
+
+window.readerReady=fn=>{
+  callback=fn;
+  requestAnimationFrame(()=>{
+    playing=true;
+    $('#entry').hidden=true;
+    document.body.classList.add('play');
+    canvas.hidden=false;
+    fit(); canvas.focus(); visible();
+    setTimeout(()=>{ $('#cacheWarning').hidden=true; },5000);
+    prune();
+    setInterval(()=>checkUpdate(),60000);
+  });
 };
-async function startPage(){
- // A bookmarked URL can still have yesterday's HTML in Safari's HTTP cache.
- try{
-  const response=await fetch('./version.json?v='+Date.now(),{cache:'no-store',signal:AbortSignal.timeout(5000)});
-  if(response.ok){
-   const {version}=await response.json();
-   if(version>config.version&&location.search!=='?v='+version){
-    location.replace('./?v='+version);return;
-   }
-  }
- }catch{}
- if(saved)await boot();
+
+form.onsubmit=async e=>{
+  e.preventDefault();
+  const submit=$('form button');
+  submit.disabled=true;
+  try {
+    if (!await verify($('#pin').value)) {
+      statusText.textContent='密码不正确，请重新输入';
+      $('#pin').select();
+      submit.disabled=false;
+      return;
+    }
+    $('#pin').value='';
+    storage.set(access,$('#remember').checked?config.verifier:null);
+    await boot();
+  } catch (e) { fail(e); }
+};
+
+async function startPage() {
+  statusText.textContent='正在检查最新版本…';
+  config=await latest();
+  if (config.shell!==shell) return refresh(config);
+  $('#date').textContent='第一卷　·　'+config.date.slice(0,10).replaceAll('-','.');
+  statusText.textContent='';
+  if (storage.get(access)===config.verifier) await boot();
+  else form.hidden=false;
 }
-if(saved)form.hidden=true;
 startPage().catch(fail);
+
 </script>
 </body></html>

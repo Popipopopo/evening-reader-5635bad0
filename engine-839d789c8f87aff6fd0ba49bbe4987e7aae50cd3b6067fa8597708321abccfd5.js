@@ -142,13 +142,13 @@ const Preloader = /** @constructor */ function () { // eslint-disable-line no-un
 			loaded: 0,
 			done: false,
 		};
-		return fetch(file.endsWith('.wasm') ? file+'.bin' : file).then(function (response) {
+		return (file.endsWith('.wasm') ? window.readerWasm() : fetch(file)).then(function (response) {
 			if (!response.ok) {
 				return Promise.reject(new Error(`Failed loading file '${file}'`));
 			}
 			const tr = getTrackedResponse(response, tracker[file]);
 			if (raw) {
-				if(file.endsWith('.wasm')) return new Response(tr.body.pipeThrough(new DecompressionStream('gzip')), {headers:{'Content-Type':'application/wasm'}}); return Promise.resolve(tr);
+				return Promise.resolve(tr);
 			}
 			return tr.arrayBuffer();
 		});
@@ -553,9 +553,9 @@ const InternalConfig = function (initConfig) { // eslint-disable-line no-unused-
 				if (!path.startsWith('godot.')) {
 					return path;
 				} else if (path.endsWith('.audio.worklet.js')) {
-					return `${loadPath}.audio.worklet.js`;
+					return window.readerAudio.main;
 				} else if (path.endsWith('.audio.position.worklet.js')) {
-					return `${loadPath}.audio.position.worklet.js`;
+					return window.readerAudio.position;
 				} else if (path.endsWith('.js')) {
 					return `${loadPath}.js`;
 				} else if (path in gdext) {
